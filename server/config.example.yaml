@@ -1,0 +1,36 @@
+# Server bind address
+bind: "0.0.0.0:3000"
+
+# SQLite database URL
+database_url: "sqlite:nvault.db"
+
+# Secret for signing session cookies — change in production!
+session_secret: "change-me-in-production"
+
+# Server-side encryption key for OAuth tokens at rest
+server_key: "change-me-in-production"
+
+# Base URL of the nvault app (used for OAuth redirect URIs)
+app_url: "http://localhost:3000"
+
+# Twitter/X OAuth — https://developer.twitter.com/
+twitter:
+  client_id: ""
+  client_secret: ""
+
+# Google OAuth — https://console.cloud.google.com/apis/credentials
+google:
+  client_id: ""
+  client_secret: ""
+
+# GitHub OAuth — https://github.com/settings/developers
+github:
+  client_id: ""
+  client_secret: ""
+
+# Sign in with Apple — https://developer.apple.com/sign-in-with-apple/
+apple:
+  client_id: ""
+  team_id: ""
+  key_id: ""
+  private_key_path: ""
