@@ -10,6 +10,7 @@ mod vault;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 use sqlx::sqlite::SqlitePoolOptions;
+use tower_http::services::ServeDir;
 use tower_http::cors::CorsLayer;
 
 use server::{AppState, AppStateInner};
@@ -17,7 +18,12 @@ use server::{AppState, AppStateInner};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
-    tracing_subscriber::fmt().init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_target(true)
+        .with_thread_ids(true)
+        .init();
+    tracing::info!("nvault server starting");
 
     let config = config::Config::load()?;
     let pool = SqlitePoolOptions::new()
@@ -55,22 +61,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_state(state.clone());
 
-    let sso_routes = Router::new()
+     let sso_routes = Router::new()
         .route("/sso", get(server::sso_entry))
         .with_state(state.clone());
 
+    let sdk_routes = Router::new().nest_service("/sdk", ServeDir::new("../sdk/dist"));
+
     let app = Router::new()
+        .route("/", get(server::landing_page))
         .route("/api/status", get(server::status_handler))
-        .route("/dev/login", post(server::dev_login))
         .merge(auth_routes)
         .merge(vault_routes)
         .merge(connection_routes)
         .merge(sso_routes)
+        .merge(sdk_routes)
         .layer(CorsLayer::permissive());
 
     let bind = &state.config.bind.clone();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("nvault listening on {bind}");
+    let app = app.with_state(state);
     axum::serve(listener, app).await?;
 
     Ok(())

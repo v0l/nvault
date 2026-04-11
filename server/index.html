@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nvault - Secure Nostr Key Vault</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+      min-height: 100vh;
+      color: #e0e0e0;
+      padding: 20px;
+    }
+    .container { max-width: 600px; margin: 0 auto; }
+    h1 { text-align: center; margin-bottom: 10px; color: #fff; }
+    .subtitle { text-align: center; color: #888; margin-bottom: 30px; }
+    .card {
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .card h2 { font-size: 18px; margin-bottom: 16px; color: #fff; }
+    .status {
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+    .status.connected { background: rgba(46, 204, 113, 0.2); border: 1px solid #2ecc71; color: #2ecc71; }
+    .status.disconnected { background: rgba(231, 76, 60, 0.2); border: 1px solid #e74c3c; color: #e74c3c; }
+    .provider-buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    .btn {
+      padding: 12px 20px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+      transition: all 0.2s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn:hover { transform: translateY(-2px); opacity: 0.9; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+    .btn-google { background: #fff; color: #333; }
+    .btn-github { background: #24292e; color: #fff; }
+    .btn-twitter { background: #1da1f2; color: #fff; }
+    .btn-dev { background: #9b59b6; color: #fff; }
+    .btn-logout { background: #e74c3c; color: #fff; width: 100%; }
+    .btn-post { background: #3498db; color: #fff; width: 100%; }
+    .btn-primary { background: #3498db; color: #fff; }
+    textarea {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.2);
+      color: #fff;
+      font-size: 14px;
+      resize: vertical;
+      min-height: 100px;
+      margin-bottom: 12px;
+    }
+    textarea:focus { outline: none; border-color: #3498db; }
+    .user-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px;
+      background: rgba(0, 0, 0, 0.2);
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+    .user-avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: #3498db;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      color: #fff;
+    }
+    .user-details { flex: 1; }
+    .user-name { font-weight: 500; color: #fff; }
+    .user-pubkey { font-size: 12px; color: #888; font-family: monospace; }
+    .note-feed { margin-top: 20px; }
+    .note {
+      background: rgba(0, 0, 0, 0.2);
+      padding: 16px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+    .note-meta { font-size: 12px; color: #888; margin-bottom: 8px; }
+    .note-content { color: #e0e0e0; line-height: 1.5; }
+    .hidden { display: none; }
+    .loading {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-radius: 50%;
+      border-top-color: #fff;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error {
+      background: rgba(231, 76, 60, 0.2);
+      border: 1px solid #e74c3c;
+      color: #e74c3c;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+    .keys-list { margin-top: 12px; }
+    .key-item {
+      background: rgba(0, 0, 0, 0.2);
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .key-label { font-weight: 500; color: #fff; }
+    .key-meta { font-size: 12px; color: #888; }
+    .modal-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.7);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .modal {
+      background: #1a1a2e;
+      border-radius: 12px;
+      padding: 24px;
+      width: 90%;
+      max-width: 500px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .modal h3 { color: #fff; margin-bottom: 16px; }
+    .modal input, .modal textarea {
+      width: 100%;
+      padding: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.3);
+      color: #fff;
+      font-size: 14px;
+      margin-bottom: 12px;
+    }
+    .modal input:focus, .modal textarea:focus { outline: none; border-color: #3498db; }
+    .modal-actions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 16px; }
+    .btn-cancel { background: #666; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Nvault</h1>
+    <p class="subtitle">Zero-access encrypted key vault for Nostr</p>
+    <div id="app"></div>
+  </div>
+
+  <script src="https://unpkg.com/preact?module" type="module"></script>
+  <script src="https://unpkg.com/htm?module" type="module"></script>
+  <script type="module">
+    import { h, render } from 'https://esm.sh/preact';
+    import { useState, useEffect } from 'https://esm.sh/preact/hooks';
+    import htm from 'https://esm.sh/htm';
+    import { VaultClient } from '/sdk/sso.js';
+    
+    const html = htm.bind(h);
+    const NVULT_API_URL = 'http://localhost:3000';
+    
+    const vault = new VaultClient(NVULT_API_URL);
+    let connectedVaultId = null;
+    
+    function App() {
+      const [connected, setConnected] = useState(false);
+      const [userName, setUserName] = useState(null);
+      const [userPubkey, setUserPubkey] = useState(null);
+      const [vaultId, setVaultId] = useState(null);
+      const [keys, setKeys] = useState([]);
+      const [noteContent, setNoteContent] = useState('');
+      const [error, setError] = useState(null);
+      const [sso, setSso] = useState(null);
+      const [showAddKeyModal, setShowAddKeyModal] = useState(false);
+      const [newKeyLabel, setNewKeyLabel] = useState('');
+      const [newKeyNcryptsec, setNewKeyNcryptsec] = useState('');
+      const [newKeyNsec, setNewKeyNsec] = useState('');
+      const [newKeyPassword, setNewKeyPassword] = useState('');
+      const [showPasswordInput, setShowPasswordInput] = useState(false);
+
+      useEffect(() => {
+        window.addEventListener('message', handleMessage);
+        return () => window.removeEventListener('message', handleMessage);
+      }, []);
+
+      const handleMessage = async (event) => {
+        if (event.origin !== window.location.origin) return;
+        
+        const { type, vault_id } = event.data;
+        
+        if (type === 'nvault:auth:success') {
+          try {
+        const response = await fetch(`${NVULT_API_URL}/api/status`, { credentials: 'include' });
+        const data = await response.json();
+        
+        if (data.authenticated && data.vault_id) {
+          setVaultId(data.vault_id);
+          setConnected(true);
+          setUserName('OAuth');
+          setUserPubkey('from-oauth');
+          connectedVaultId = data.vault_id;
+          loadKeys();
+            }
+          } catch (err) {
+            setError(err.message);
+          }
+        }
+      };
+
+      useEffect(() => {
+        if (window.opener) {
+          (async () => {
+            try {
+              const response = await fetch(`${NVULT_API_URL}/api/status`, { credentials: 'include' });
+              const data = await response.json();
+              
+              if (data.authenticated && data.vault_id) {
+                window.opener.postMessage({ type: 'nvault:auth:success', vault_id: data.vault_id }, window.location.origin);
+                window.close();
+              }
+            } catch (err) {
+              console.error('[Popup] Error:', err);
+            }
+          })();
+        }
+      }, []);
+
+      const loadKeys = async () => {
+        try {
+          const keys = await vault.listKeys();
+          setKeys(keys);
+        } catch (err) {
+          console.error('[Main] Failed to load keys:', err);
+        }
+      };
+
+      const loginWith = async (provider, usePopup = true) => {
+        try {
+          setError(null);
+          
+          await vault.login(provider, usePopup);
+          
+          const status = await vault.status();
+          
+          if (status.authenticated && status.vault_id) {
+            setVaultId(status.vault_id);
+            setConnected(true);
+            setUserName(provider);
+            setUserPubkey('from-oauth');
+            connectedVaultId = status.vault_id;
+            loadKeys();
+          }
+        } catch (err) {
+          setError(err.message);
+        }
+      };
+
+      const devLogin = async () => {
+        try {
+          const provider = prompt('Provider name (e.g., google, github):', 'google');
+          if (!provider) return;
+          
+          const providerId = prompt('Provider ID:', 'dev-user-' + Date.now());
+          if (!providerId) return;
+
+          const response = await fetch(`${NVULT_API_URL}/dev/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider, provider_id: providerId }),
+            credentials: 'include'
+          });
+          
+          const data = await response.json();
+          
+          if (data.authenticated && data.vault_id) {
+            setVaultId(data.vault_id);
+            setConnected(true);
+            setUserName(`${provider}: ${providerId}`);
+            setUserPubkey('dev-mode');
+            loadKeys();
+          }
+        } catch (err) {
+          setError(err.message);
+        }
+      };
+
+      const postNote = async () => {
+        const content = noteContent.trim();
+        if (!content) {
+          setError('Note content cannot be empty');
+          return;
+        }
+
+        if (!vaultId) {
+          setError('Not authenticated. Please login first.');
+          return;
+        }
+
+        try {
+          setError(null);
+          
+          // Get keys and prompt for password
+          const keys = await vault.listKeys();
+          if (keys.length === 0) {
+            setError('No keys found. Add a key first.');
+            return;
+          }
+          
+          const ncryptsec = keys[0].ncryptsec;
+          const password = prompt('Enter password to decrypt your key:');
+          if (!password) {
+            setError('Password required to sign');
+            return;
+          }
+          
+          // Decrypt and sign
+          const nsec = await vault.decryptNip49(ncryptsec, password);
+          const event = {
+            kind: 1,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [],
+            content: content,
+          };
+          
+          const signedEvent = await vault.signEventWithKey(event, nsec);
+          console.log('Signed Kind 1 event:', signedEvent);
+          
+          const feed = document.getElementById('note-feed');
+          if (feed) {
+            const noteEl = document.createElement('div');
+            noteEl.className = 'note';
+            const date = new Date(signedEvent.created_at * 1000).toLocaleString();
+            noteEl.innerHTML = `
+              <div class="note-meta">${signedEvent.pubkey ? signedEvent.pubkey.substring(0, 16) + '...' : 'Anonymous'} • ${date}</div>
+              <div class="note-content">${escapeHtml(signedEvent.content)}</div>
+            `;
+            feed.insertBefore(noteEl, feed.firstChild);
+          }
+          
+          setNoteContent('');
+        } catch (err) {
+          setError(`Failed to sign note: ${err.message}`);
+        }
+      };
+
+      const logout = () => {
+        setConnected(false);
+        setUserPubkey(null);
+        setUserName(null);
+        setVaultId(null);
+        setSso(null);
+        setKeys([]);
+        connectedVaultId = null;
+      };
+
+      const showAddKey = () => {
+        setNewKeyLabel('');
+        setNewKeyNcryptsec('');
+        setNewKeyNsec('');
+        setNewKeyPassword('');
+        setShowPasswordInput(false);
+        setShowAddKeyModal(true);
+      };
+
+      const detectKeyType = (value) => {
+        if (!value.trim()) return null;
+        if (value.startsWith('ncryptsec1')) return 'ncryptsec';
+        if (value.startsWith('nsec1')) {
+          setShowPasswordInput(true);
+          return 'nsec';
+        }
+        return null;
+      };
+
+      const handleNsecInput = (e) => {
+        const value = e.target.value;
+        setNewKeyNsec(value);
+        if (value.startsWith('nsec1')) {
+          setShowPasswordInput(true);
+        } else {
+          setShowPasswordInput(false);
+        }
+      };
+
+      const submitAddKey = async () => {
+        if (!newKeyLabel.trim()) {
+          setError('Label is required');
+          return;
+        }
+
+        let ncryptsec = '';
+        if (newKeyNcryptsec.trim()) {
+          if (!newKeyNcryptsec.startsWith('ncryptsec1')) {
+            setError('Invalid ncryptsec - must start with ncryptsec1');
+            return;
+          }
+          ncryptsec = newKeyNcryptsec.trim();
+        } else if (newKeyNsec.trim()) {
+          if (!newKeyNsec.startsWith('nsec1')) {
+            setError('Invalid nsec - must start with nsec1');
+            return;
+          }
+          if (!newKeyPassword.trim()) {
+            setError('Password is required to encrypt nsec');
+            return;
+          }
+          try {
+            setError('Encrypting key...');
+            ncryptsec = await vault.encryptNip49(newKeyNsec.trim(), newKeyPassword.trim());
+          } catch (err) {
+            console.error('[Main] Encryption failed:', err);
+            setError('Encryption failed: ' + err.message);
+            return;
+          }
+        } else {
+          setError('Please enter either ncryptsec or nsec');
+          return;
+        }
+        
+        try {
+          setError(null);
+          await vault.addKey(newKeyLabel.trim(), ncryptsec);
+          setShowAddKeyModal(false);
+          loadKeys();
+        } catch (err) {
+          console.error('[Main] Failed to add key:', err);
+          setError('Failed to add key: ' + err.message);
+        }
+      };
+
+      const cancelAddKey = () => {
+        setShowAddKeyModal(false);
+        setError(null);
+      };
+
+      const renderKeys = () => {
+        if (keys.length === 0) {
+          return html`<p style="color: #888; text-align: center;">No keys yet. Add your first NIP-49 encrypted key.</p>`;
+        }
+        
+        return keys.map(key => html`
+          <div class="key-item">
+            <div>
+              <div class="key-label">${escapeHtml(key.label)}</div>
+              <div class="key-meta">${escapeHtml(key.id.substring(0, 16))}... • ${new Date(key.created_at).toLocaleDateString()}</div>
+            </div>
+          </div>
+        `);
+      };
+
+      return html`
+        <div class="status-card card">
+          <h2>Status</h2>
+          <div class="status ${connected ? 'connected' : 'disconnected'}">
+            ${connected ? `Connected${userName ? ` as ${userName}` : ''}` : 'Not connected'}
+          </div>
+          ${error ? html`<div class="error">${escapeHtml(error)}</div>` : null}
+        </div>
+        
+        ${!connected ? html`
+          <div class="login-card card">
+            <h2>Get Started</h2>
+            <p style="color: #888; font-size: 14px; margin-bottom: 16px;">
+              Login with OAuth to access your encrypted vault, or use Dev Mode for testing.
+            </p>
+            <div class="provider-buttons">
+              <button class="btn btn-google" onclick=${() => loginWith('google')}>Google</button>
+              <button class="btn btn-github" onclick=${() => loginWith('github')}>GitHub</button>
+              <button class="btn btn-twitter" onclick=${() => loginWith('twitter')}>Twitter</button>
+              <button class="btn btn-dev" onclick=${devLogin}>Dev Mode</button>
+            </div>
+          </div>
+        ` : html`
+          <div class="post-card card">
+            <h2>Post a Kind 1 Note</h2>
+            <div class="user-info">
+              <div class="user-avatar">${userName ? userName.charAt(0).toUpperCase() : 'U'}</div>
+              <div class="user-details">
+                <div class="user-name">${userName || 'User'}</div>
+                <div class="user-pubkey">${userPubkey ? (userPubkey.length > 16 ? userPubkey.substring(0, 16) + '...' : userPubkey) : 'Dev Mode'}</div>
+              </div>
+            </div>
+            <textarea 
+              value=${noteContent} 
+              onInput=${e => setNoteContent(e.target.value)}
+              placeholder="What's happening? (Press Ctrl+Enter to post)"
+            ></textarea>
+            <button class="btn btn-post" onclick=${postNote}>Post Note</button>
+          </div>
+          
+          <div class="logout-card card">
+            <button class="btn btn-logout" onclick=${logout}>Logout</button>
+          </div>
+          
+          <div class="keys-card card">
+            <h2>Vault Keys</h2>
+            <div class="keys-list">${renderKeys()}</div>
+            <button class="btn btn-primary" style="width:100%;margin-top:12px;" onclick=${showAddKey}>Add Key</button>
+          </div>
+          
+          ${showAddKeyModal ? html`
+            <div class="modal-overlay" onclick=${e => e.target === e.currentTarget && cancelAddKey()}>
+              <div class="modal">
+                <h3>Add New Key</h3>
+                ${error ? html`<div class="error" style="margin-bottom:12px;">${escapeHtml(error)}</div>` : null}
+                <input 
+                  type="text" 
+                  placeholder="Key label" 
+                  value=${newKeyLabel}
+                  onInput=${e => setNewKeyLabel(e.target.value)}
+                  autofocus
+                />
+                <textarea 
+                  placeholder="Paste NIP-49 encrypted key (ncryptsec1...)" 
+                  value=${newKeyNcryptsec}
+                  onInput=${e => { setNewKeyNcryptsec(e.target.value); if (e.target.value && !e.target.value.startsWith('ncryptsec1')) setShowPasswordInput(false); }}
+                  rows="3"
+                ></textarea>
+                <div style="text-align:center;margin:8px 0;color:#888;font-size:12px;">- OR -</div>
+                <textarea 
+                  placeholder="Or paste bare nsec (nsec1...)" 
+                  value=${newKeyNsec}
+                  onInput=${handleNsecInput}
+                  rows="3"
+                ></textarea>
+                ${showPasswordInput ? html`
+                  <input 
+                    type="password" 
+                    placeholder="Password to encrypt nsec" 
+                    value=${newKeyPassword}
+                    onInput=${e => setNewKeyPassword(e.target.value)}
+                  />
+                ` : null}
+                <div class="modal-actions">
+                  <button class="btn btn-cancel" onclick=${cancelAddKey}>Cancel</button>
+                  <button class="btn btn-primary" onclick=${submitAddKey}>Add Key</button>
+                </div>
+              </div>
+            </div>
+          ` : null}
+        `}
+      `;
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.ctrlKey) {
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl.tagName === 'TEXTAREA') {
+          e.preventDefault();
+          document.querySelector('.btn-post')?.click();
+        }
+      }
+    });
+
+    render(html`<${App} />`, document.getElementById('app'));
+  </script>
+</body>
+</html>

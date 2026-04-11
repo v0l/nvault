@@ -15,6 +15,8 @@ use crate::protocol::*;
 use crate::session;
 use crate::{oauth, storage, vault};
 
+use oauth2::PkceCodeChallenge;
+
 pub type AppState = Arc<AppStateInner>;
 
 pub struct AppStateInner {
@@ -70,17 +72,24 @@ pub async fn auth_provider(
     State(state): State<AppState>,
     Path(provider): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
+    tracing::debug!(target: "nvault::auth", "Starting OAuth flow for provider: {}", provider);
+    
     let provider = oauth::Provider::from_str(&provider)
         .ok_or_else(|| AppError::BadRequest(format!("unknown provider: {provider}")))?;
 
     let state_value = generate_state();
     let (url, oauth_state) = oauth::authorize_url(provider, &state.config, &state_value).await?;
 
+    tracing::debug!(target: "nvault::auth", "Generated OAuth URL, pkce_verifier: {}", oauth_state.pkce_verifier.is_some());
+    
     state
         .oauth_states
         .write()
         .await
-        .insert(state_value, oauth_state);
+        .insert(state_value.clone(), oauth_state);
+
+    tracing::debug!(target: "nvault::auth", "Stored OAuth state: {}", state_value);
+    tracing::info!(target: "nvault::auth", "Redirecting to OAuth provider: {:?}", provider);
 
     Ok(Redirect::to(&url))
 }
@@ -95,11 +104,15 @@ pub async fn auth_callback(
     let oauth_state = states
         .remove(&params.state)
         .ok_or_else(|| AppError::BadRequest("invalid or expired state".into()))?;
+    tracing::info!(target: "nvault::auth", "Retrieved OAuth state: {} (nonce: {})", params.state, oauth_state.nonce.is_some());
 
     if oauth_state.provider.as_str() != provider_str {
+        tracing::error!(target: "nvault::auth", "Provider mismatch: state has {}, callback has {}", oauth_state.provider.as_str(), provider_str);
         return Err(AppError::BadRequest("provider mismatch".into()));
     }
 
+    tracing::info!(target: "nvault::auth", "Exchanging code for provider: {}", oauth_state.provider.as_str());
+    
     let tokens = oauth::exchange_code(
         oauth_state.provider,
         &state.config,
@@ -108,6 +121,8 @@ pub async fn auth_callback(
         oauth_state.nonce.as_ref(),
     )
     .await?;
+
+    tracing::info!(target: "nvault::auth", "Successfully exchanged code, fetching user info");
 
     let user_info = oauth::fetch_user_info(
         oauth_state.provider,
@@ -143,10 +158,14 @@ pub async fn auth_callback(
         .id
     };
 
+    tracing::info!(target: "nvault::auth", "Created/found vault, session created");
+
     let session_token = session::create_session(&state.pool, vault_id.as_slice()).await?;
-    let cookie = session::create_session_cookie(&session_token);
+    let is_secure = state.config.app_url.starts_with("https://");
+    let cookie = session::create_session_cookie(&session_token, is_secure);
 
     let updated_jar = jar.add(cookie);
+    tracing::info!(target: "nvault::auth", "OAuth callback complete, redirecting to app (secure: {})", is_secure);
     Ok((updated_jar, Redirect::to(&state.config.app_url)))
 }
 
@@ -289,50 +308,24 @@ pub async fn unlink_connection(
     }))
 }
 
-pub async fn status_handler() -> Json<StatusResponse> {
+pub async fn status_handler(State(state): State<AppState>, jar: CookieJar) -> Json<StatusResponse> {
+    let cookies = jar.get("__Host-nvault-session");
+    if let Some(cookie) = cookies {
+        if let Ok(vault_id) = session::verify_session(&state.pool, cookie.value()).await {
+            return Json(StatusResponse {
+                authenticated: true,
+                vault_id: Some(hex::encode(vault_id)),
+            });
+        }
+    }
     Json(StatusResponse {
         authenticated: false,
         vault_id: None,
     })
 }
 
-#[derive(serde::Deserialize)]
-pub struct DevLoginRequest {
-    pub provider: String,
-    pub provider_id: String,
-}
-
-pub async fn dev_login(
-    State(state): State<AppState>,
-    Json(body): Json<DevLoginRequest>,
-) -> Result<impl IntoResponse, AppError> {
-    use axum::http::StatusCode;
-    
-    let vault = vault::find_or_create_vault(
-        &state.pool,
-        &body.provider,
-        &body.provider_id,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await?;
-
-    let session_token = session::create_session(&state.pool, vault.id.as_slice()).await?;
-    let cookie = session::create_session_cookie(&session_token);
-
-    Ok((
-        StatusCode::OK,
-        axum_extra::extract::cookie::CookieJar::new().add(cookie),
-        Json(StatusResponse {
-            authenticated: true,
-            vault_id: Some(hex::encode(&vault.id)),
-        }),
-    ))
-}
-
 pub async fn sso_entry(Query(params): Query<SsoParams>) -> impl IntoResponse {
+    let origin = params.origin.as_deref().unwrap_or("*");
     let html = format!(
         r#"<!DOCTYPE html>
 <html>
@@ -347,9 +340,13 @@ window.addEventListener("message", (e) => {{
 <p>Nvault SSO - authenticating...</p>
 </body>
 </html>"#,
-        urlencoding::encode(&params.origin)
+        urlencoding::encode(origin)
     );
     axum::response::Html(html)
+}
+
+pub async fn landing_page() -> impl IntoResponse {
+    axum::response::Html(include_str!("../index.html"))
 }
 
 #[cfg(test)]

@@ -51,7 +51,8 @@ pub struct StatusResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct SsoParams {
-    pub origin: String,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 #[cfg(test)]

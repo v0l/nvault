@@ -19,14 +19,18 @@ fn hash_token(token: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-pub fn create_session_cookie(token: &str) -> axum_extra::extract::cookie::Cookie<'static> {
-    axum_extra::extract::cookie::Cookie::build((COOKIE_NAME, token.to_string()))
+pub fn create_session_cookie(token: &str, secure: bool) -> axum_extra::extract::cookie::Cookie<'static> {
+    let mut builder = axum_extra::extract::cookie::Cookie::build((COOKIE_NAME, token.to_string()))
         .http_only(true)
-        .secure(true)
         .same_site(axum_extra::extract::cookie::SameSite::Strict)
         .path("/")
-        .max_age(time::Duration::seconds(SESSION_DURATION_SECS))
-        .build()
+        .max_age(time::Duration::seconds(SESSION_DURATION_SECS));
+    
+    if secure {
+        builder = builder.secure(true);
+    }
+    
+    builder.build()
 }
 
 pub async fn create_session(pool: &SqlitePool, vault_id: &[u8]) -> Result<String, AppError> {

@@ -12,7 +12,9 @@
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js",
+    "build:sso": "esbuild src/sso.ts --bundle --format=esm --outfile=dist/sso.js",
+    "build:all": "bun run build && bun run build:sso",
     "test": "bun test"
   },
   "keywords": ["nostr", "nip49", "vault", "encryption"],
@@ -22,6 +24,7 @@
   },
   "devDependencies": {
     "typescript": "^5.4.0",
-    "@types/node": "^20.11.0"
+    "@types/node": "^20.11.0",
+    "esbuild": "^0.21.0"
   }
 }

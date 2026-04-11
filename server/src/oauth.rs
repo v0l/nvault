@@ -107,16 +107,17 @@ pub async fn authorize_url(
 
             let nonce = Nonce::new_random();
             let nonce_str = nonce.secret().to_string();
-            let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+            let csrf_token_value = _state_value.to_string();
+            
+            // Google doesn't require PKCE for most OAuth clients
             let (auth_url, _, _) = client
-                .authorize_url(AuthenticationFlow::<CoreResponseType>::AuthorizationCode, || CsrfToken::new_random(), move || nonce.clone())
+                .authorize_url(AuthenticationFlow::<CoreResponseType>::AuthorizationCode, move || CsrfToken::new(csrf_token_value.clone()), move || nonce.clone())
                 .add_scope(Scope::new("openid".into()))
                 .add_scope(Scope::new("email".into()))
                 .add_scope(Scope::new("profile".into()))
-                .set_pkce_challenge(pkce_challenge)
                 .url();
 
-            (auth_url, Some(pkce_verifier), Some(nonce_str))
+            (auth_url.to_string(), None, Some(nonce_str))
         }
         Provider::Twitter => {
             let client = oauth2::basic::BasicClient::new(ClientId::new(config.twitter.client_id.clone()))
@@ -132,15 +133,18 @@ pub async fn authorize_url(
                 .set_redirect_uri(redirect)
                 .set_auth_type(oauth2::AuthType::RequestBody);
 
-            let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-            let (auth_url, _) = client
-                .authorize_url(|| CsrfToken::new_random())
-                .add_scope(Scope::new("tweet.read".into()))
-                .add_scope(Scope::new("users.read".into()))
-                .set_pkce_challenge(pkce_challenge)
-                .url();
+            let (auth_url, pkce_verifier) = {
+                let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+                let (auth_url, _) = client
+                    .authorize_url(|| CsrfToken::new_random())
+                    .add_scope(Scope::new("tweet.read".into()))
+                    .add_scope(Scope::new("users.read".into()))
+                    .set_pkce_challenge(pkce_challenge)
+                    .url();
+                (auth_url, Some(pkce_verifier))
+            };
 
-            (auth_url, Some(pkce_verifier), None)
+            (auth_url.to_string(), pkce_verifier, None)
         }
         Provider::GitHub => {
             let client = oauth2::basic::BasicClient::new(ClientId::new(config.github.client_id.clone()))
@@ -161,7 +165,7 @@ pub async fn authorize_url(
                 .add_scope(Scope::new("user:email".into()))
                 .url();
 
-            (auth_url, None, None)
+            (auth_url.to_string(), None, None)
         }
         Provider::Apple => {
             let client = oauth2::basic::BasicClient::new(ClientId::new(config.apple.client_id.clone()))
@@ -182,7 +186,7 @@ pub async fn authorize_url(
                 .add_scope(Scope::new("email".into()))
                 .url();
 
-            (auth_url, None, Some(nonce.secret().to_string()))
+            (auth_url.to_string(), None, Some(nonce.secret().to_string()))
         }
     };
 
@@ -248,6 +252,7 @@ pub async fn exchange_code(
             let id_token_claims = if let Some(id_token) = token_response.extra_fields().id_token() {
                 let verifier = client.id_token_verifier();
                 let nonce_from_str = nonce.as_ref().map(|s| Nonce::new(s.to_string()));
+                tracing::debug!(target: "nvault::oauth", "Verifying ID token with nonce: {:?}", nonce);
                 let claims = match nonce_from_str.as_ref() {
                     Some(n) => id_token.claims(&verifier, n),
                     None => id_token.claims(&verifier, &Nonce::new("".to_string())),

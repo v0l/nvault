@@ -1,7 +1,11 @@
+import { encrypt as nip49Encrypt, decrypt as nip49Decrypt } from 'nostr-tools/nip49';
+import { PlainKeySigner } from 'nostr-tools/signer';
+
 export interface SSOPopupOptions {
   width?: number;
   height?: number;
   redirectUrl?: string;
+  authUrl?: string;
 }
 
 export interface NostrEvent {
@@ -16,13 +20,124 @@ export interface NostrEvent {
 
 export type NostrMethod = 'getPublicKey' | 'signEvent' | 'getRelays' | 'nip04' | 'nip44';
 
-export class SSOManager {
+export interface VaultKey {
+  id: string;
+  label: string;
+  ncryptsec: string;
+  created_at: string;
+}
+
+export interface VaultConnection {
+  provider: string;
+  provider_id: string;
+  display_name: string | null;
+  created_at: string;
+}
+
+export interface VaultStatus {
+  authenticated: boolean;
+  vault_id: string | null;
+}
+
+export interface VaultApi {
+  status(): Promise<VaultStatus>;
+  listKeys(): Promise<VaultKey[]>;
+  addKey(label: string, ncryptsec: string): Promise<VaultKey>;
+  updateKey(keyId: string, label?: string, ncryptsec?: string): Promise<{ id: string; label: string; updated_at: string }>;
+  deleteKey(keyId: string): Promise<void>;
+  listConnections(): Promise<VaultConnection[]>;
+  linkConnection(provider: string): Promise<void>;
+  unlinkConnection(provider: string, providerId: string): Promise<void>;
+  deleteVault(): Promise<void>;
+}
+
+export class VaultClient implements VaultApi {
+  private baseUrl: string;
   private popup: Window | null = null;
   private listeners: Map<string, Set<(result: unknown) => void>> = new Map();
   private messageId = 0;
+  private encryptFunc?: (nsec: Uint8Array, password: string) => string;
 
-  constructor() {
+  constructor(baseUrl: string) {
+    this.baseUrl = baseUrl;
     window.addEventListener('message', this.handleMessage.bind(this));
+  }
+
+  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      ...options,
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers,
+      },
+    });
+    
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({ message: 'Unknown error' }));
+      throw new Error(error.message || `HTTP ${response.status}`);
+    }
+    
+    return response.json();
+  }
+
+  async status(): Promise<VaultStatus> {
+    return this.request<VaultStatus>('/api/status');
+  }
+
+  async listKeys(): Promise<VaultKey[]> {
+    return this.request<VaultKey[]>('/vault/keys');
+  }
+
+  async addKey(label: string, ncryptsec: string): Promise<VaultKey> {
+    return this.request<VaultKey>('/vault/keys', {
+      method: 'POST',
+      body: JSON.stringify({ label, ncryptsec }),
+    });
+  }
+
+  async updateKey(keyId: string, label?: string, ncryptsec?: string): Promise<{ id: string; label: string; updated_at: string }> {
+    return this.request<{ id: string; label: string; updated_at: string }>(`/vault/keys/${keyId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ label, ncryptsec }),
+    });
+  }
+
+  async deleteKey(keyId: string): Promise<void> {
+    await this.request<void>(`/vault/keys/${keyId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async listConnections(): Promise<VaultConnection[]> {
+    return this.request<VaultConnection[]>('/connections');
+  }
+
+  async linkConnection(provider: string): Promise<void> {
+    await this.request<void>(`/connections/${provider}`, {
+      method: 'POST',
+    });
+  }
+
+  async unlinkConnection(provider: string, providerId: string): Promise<void> {
+    await this.request<void>(`/connections/${provider}/${encodeURIComponent(providerId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async deleteVault(): Promise<void> {
+    await this.request<void>('/vault', {
+      method: 'DELETE',
+    });
+  }
+
+  async login(provider: string, usePopup: boolean = true): Promise<void> {
+    if (usePopup) {
+      return this.openPopup({ authUrl: `${this.baseUrl}/auth/${provider}` });
+    } else {
+      window.location.href = `${this.baseUrl}/auth/${provider}`;
+      return new Promise(() => {});
+    }
   }
 
   async openPopup(options: SSOPopupOptions = {}): Promise<void> {
@@ -32,9 +147,11 @@ export class SSOManager {
     const left = window.screenX + (window.innerWidth - width) / 2;
     const top = window.screenY + (window.innerHeight - height) / 2;
 
-    const url = options.redirectUrl 
-      ? `${window.location.origin}/sso?redirect=${encodeURIComponent(options.redirectUrl)}`
-      : `${window.location.origin}/sso`;
+    const url = options.authUrl
+      ? options.authUrl
+      : options.redirectUrl 
+        ? `${window.location.origin}/sso?redirect=${encodeURIComponent(options.redirectUrl)}`
+        : `${window.location.origin}/sso`;
 
     this.popup = window.open(
       url,
@@ -47,29 +164,34 @@ export class SSOManager {
     }
 
     return new Promise((resolve, reject) => {
-      const checkClosed = setInterval(() => {
-        if (this.popup?.closed) {
-          clearInterval(checkClosed);
-          reject(new Error('Popup closed without authentication'));
-        }
-      }, 500);
-
       const timeout = setTimeout(() => {
-        clearInterval(checkClosed);
         reject(new Error('Authentication timeout'));
       }, 300000);
 
+      let cleanup = false;
+
+      const handlePopupClose = () => {
+        if (cleanup) return;
+        cleanup = true;
+        clearTimeout(timeout);
+        reject(new Error('Popup closed without authentication'));
+      };
+
       this.once('auth:success', () => {
-        clearInterval(checkClosed);
+        if (cleanup) return;
+        cleanup = true;
         clearTimeout(timeout);
         resolve();
       });
 
       this.once('auth:error', (error) => {
-        clearInterval(checkClosed);
+        if (cleanup) return;
+        cleanup = true;
         clearTimeout(timeout);
         reject(error);
       });
+
+      window.addEventListener('beforeunload', handlePopupClose);
     });
   }
 
@@ -80,7 +202,13 @@ export class SSOManager {
 
     const { type, id, result, error } = event.data;
 
-    if (type === 'nvault:response' && id) {
+    if (type === 'nvault:auth:success') {
+      this.listeners.get('auth:success')?.forEach(l => l(result));
+      this.listeners.delete('auth:success');
+    } else if (type === 'nvault:auth:error') {
+      this.listeners.get('auth:error')?.forEach(l => l(error));
+      this.listeners.delete('auth:error');
+    } else if (type === 'nvault:response' && id) {
       const listeners = this.listeners.get(id);
       if (listeners) {
         if (error) {
@@ -100,9 +228,9 @@ export class SSOManager {
     this.listeners.get(event)!.add(callback);
   }
 
-  async call(method: NostrMethod, params: unknown[] = []): Promise<unknown> {
+  private async call(method: NostrMethod, params: unknown[] = []): Promise<unknown> {
     if (!this.popup || this.popup.closed) {
-      throw new Error('SSO popup not open');
+      throw new Error('Popup not open');
     }
 
     const id = `nvault:${++this.messageId}`;
@@ -146,6 +274,22 @@ export class SSOManager {
     return this.call('nip04', [pubkey, ciphertext]) as Promise<string>;
   }
 
+  async encryptNip49(nsec: string, password: string): Promise<string> {
+    const nsecBytes = new TextEncoder().encode(nsec);
+    return nip49Encrypt(nsecBytes, password);
+  }
+
+  async decryptNip49(ncryptsec: string, password: string): Promise<string> {
+    const nsecBytes = nip49Decrypt(ncryptsec, password);
+    return new TextDecoder().decode(nsecBytes);
+  }
+
+  async signEventWithKey(event: NostrEvent, nsec: string): Promise<NostrEvent> {
+    const nsecBytes = new TextEncoder().encode(nsec);
+    const signer = new PlainKeySigner(nsecBytes);
+    return signer.signEvent(event);
+  }
+
   close(): void {
     this.popup?.close();
     this.popup = null;
@@ -153,27 +297,25 @@ export class SSOManager {
 }
 
 export function createNostrWindowInterface(baseUrl: string): void {
-  const manager = new SSOManager();
+  const vault = new VaultClient(baseUrl);
 
   (window as unknown as { nostr: unknown }).nostr = {
     async getPublicKey(): Promise<string> {
-      return manager.getPublicKey();
+      return vault.getPublicKey();
     },
 
     async signEvent(event: NostrEvent): Promise<NostrEvent> {
-      return manager.signEvent(event);
+      return vault.signEvent(event);
     },
 
     async getRelays(): Promise<Record<string, { read: boolean; write: boolean }>> {
-      return manager.getRelays();
+      return vault.getRelays();
     },
 
     async nip04Encrypt(pubkey: string, plaintext: string): Promise<string> {
-      return manager.nip04Encrypt(pubkey, plaintext);
-    },
-
-    async nip04Decrypt(pubkey: string, ciphertext: string): Promise<string> {
-      return manager.nip04Decrypt(pubkey, ciphertext);
+      return vault.nip04Encrypt(pubkey, plaintext);
     },
   };
+
+  (window as unknown as { nvault: VaultApi | null }).nvault = vault;
 }
